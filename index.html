@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generator de voce</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --ink:#1c2230; --muted:#667085; --brand:#3b5bdb; --line:#e3e6ee; --bad:#c92a2a; --ok:#2b8a3e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:720px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.4rem; margin:8px 0 16px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+  h2 { font-size:1.05rem; margin:0 0 10px; }
+  label { display:block; font-size:.9rem; color:var(--muted); margin:10px 0 4px; }
+  input[type=text], input[type=password], select, textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; font:inherit; background:#fff; color:var(--ink); }
+  textarea { min-height:160px; resize:vertical; }
+  input[type=file] { width:100%; }
+  button { font:inherit; border:0; border-radius:10px; padding:11px 16px; background:var(--brand); color:#fff; cursor:pointer; margin-top:12px; }
+  button.sec { background:#eef1fb; color:var(--brand); }
+  button.danger { background:#fdeaea; color:var(--bad); }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .check { display:flex; gap:8px; align-items:flex-start; margin-top:12px; font-size:.9rem; color:var(--ink); }
+  .check input { margin-top:4px; }
+  .msg { margin-top:10px; font-size:.92rem; }
+  .msg.err { color:var(--bad); } .msg.ok { color:var(--ok); }
+  .hint { font-size:.85rem; color:var(--muted); margin:6px 0 0; }
+  audio { width:100%; margin-top:12px; }
+  a.dl { display:inline-block; margin-top:10px; color:var(--brand); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Generator de voce</h1>
+
+  <section>
+    <h2>1. Cheia API ElevenLabs</h2>
+    <label for="key">Cheia ta (se salvează doar în acest browser)</label>
+    <input id="key" type="password" placeholder="sk_..." autocomplete="off">
+    <p class="hint">O iei din contul ElevenLabs, la API Keys. Clonarea de voce cere un plan care o include. Nu publica niciodată pagina cu cheia scrisă în ea.</p>
+    <div class="row"><button id="saveKey" class="sec">Salvează și încarcă vocile</button></div>
+    <div id="keyMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>2. Adaugă o voce în colecție</h2>
+    <label for="vname">Numele vocii</label>
+    <input id="vname" type="text" placeholder="ex. Vocea mea">
+    <label for="vfile">Sample audio (30 de secunde – câteva minute, curat, fără muzică)</label>
+    <input id="vfile" type="file" accept="audio/*">
+    <label class="check"><input id="noise" type="checkbox"> Elimină zgomotul de fundal</label>
+    <label class="check"><input id="consent" type="checkbox"> Este vocea mea sau am acordul persoanei care vorbește în sample.</label>
+    <button id="addVoice">Adaugă vocea</button>
+    <div id="addMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>3. Generează audio</h2>
+    <label for="voice">Voce din colecție</label>
+    <select id="voice"></select>
+    <div class="row">
+      <button id="refresh" class="sec">Reîncarcă lista</button>
+      <button id="del" class="danger">Șterge vocea aleasă</button>
+    </div>
+    <label for="text">Text (română)</label>
+    <textarea id="text" placeholder="Scrie sau lipește textul aici. Textele lungi se împart automat în bucăți."></textarea>
+    <button id="gen">Generează</button>
+    <div id="genMsg" class="msg"></div>
+    <audio id="player" controls hidden></audio>
+    <a id="dl" class="dl" hidden>Descarcă fișierul MP3</a>
+  </section>
+</main>
+
+<script>
+const API = "https://api.elevenlabs.io/v1";
+const $ = id => document.getElementById(id);
+let lastUrl = null;
+
+const getKey = () => $("key").value.trim();
+const hdr = () => ({ "xi-api-key": getKey() });
+function say(id, text, kind) { const el = $(id); el.textContent = text; el.className = "msg " + (kind || ""); }
+
+async function apiError(r) {
+  let m = r.status + " " + r.statusText;
+  try {
+    const j = await r.json();
+    const d = j.detail;
+    m = (typeof d === "string" ? d : d && d.message) || JSON.stringify(j);
+  } catch (e) {}
+  return new Error(m);
+}
+
+try { $("key").value = localStorage.getItem("el_key") || ""; } catch (e) {}
+
+async function loadVoices() {
+  if (!getKey()) { say("keyMsg", "Introdu cheia API.", "err"); return; }
+  say("keyMsg", "Se încarcă vocile...");
+  try {
+    const r = await fetch(API + "/voices", { headers: hdr() });
+    if (!r.ok) throw await apiError(r);
+    const j = await r.json();
+    const voices = (j.voices || []).slice().sort((a, b) => {
+      const ca = a.category === "cloned" ? 0 : 1, cb = b.category === "cloned" ? 0 : 1;
+      return ca - cb || a.name.localeCompare(b.name);
+    });
+    const sel = $("voice");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    for (const v of voices) {
+      const o = document.createElement("option");
+      o.value = v.voice_id;
+      o.dataset.cat = v.category || "";
+      o.textContent = v.name + (v.category === "cloned" ? " (clonată)" : "");
+      sel.appendChild(o);
+    }
+    if (prev) sel.value = prev;
+    say("keyMsg", voices.length + " voci în colecție.", "ok");
+  } catch (e) {
+    say("keyMsg", "Eroare: " + e.message, "err");
+  }
+}
+
+$("saveKey").onclick = () => {
+  try { localStorage.setItem("el_key", getKey()); } catch (e) {}
+  loadVoices();
+};
+$("refresh").onclick = loadVoices;
+
+$("addVoice").onclick = async () => {
+  const name = $("vname").value.trim();
+  const file = $("vfile").files[0];
+  if (!getKey()) return say("addMsg", "Introdu mai întâi cheia API.", "err");
+  if (!name || !file) return say("addMsg", "Dă un nume și alege un fișier audio.", "err");
+  if (!$("consent").checked) return say("addMsg", "Bifează confirmarea că vocea e a ta sau ai acord.", "err");
+  const fd = new FormData();
+  fd.append("name", name);
+  fd.append("files", file);
+  fd.append("remove_background_noise", $("noise").checked ? "true" : "false");
+  $("addVoice").disabled = true;
+  say("addMsg", "Se încarcă sample-ul...");
+  try {
+    const r = await fetch(API + "/voices/add", { method: "POST", headers: hdr(), body: fd });
+    if (!r.ok) throw await apiError(r);
+    const j = await r.json();
+    say("addMsg", "Vocea a fost adăugată.", "ok");
+    await loadVoices();
+    $("voice").value = j.voice_id;
+  } catch (e) {
+    say("addMsg", "Eroare: " + e.message, "err");
+  } finally {
+    $("addVoice").disabled = false;
+  }
+};
+
+$("del").onclick = async () => {
+  const sel = $("voice");
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt) return;
+  if (opt.dataset.cat !== "cloned") return say("genMsg", "Pot șterge doar voci clonate de tine.", "err");
+  if (!confirm("Ștergi definitiv vocea „" + opt.textContent + "”?")) return;
+  try {
+    const r = await fetch(API + "/voices/" + opt.value, { method: "DELETE", headers: hdr() });
+    if (!r.ok) throw await apiError(r);
+    say("genMsg", "Vocea a fost ștearsă.", "ok");
+    loadVoices();
+  } catch (e) {
+    say("genMsg", "Eroare: " + e.message, "err");
+  }
+};
+
+function splitText(text, max = 2500) {
+  const sentences = text.replace(/\s+/g, " ").trim().split(/(?<=[.!?…])\s+/);
+  const out = [];
+  let cur = "";
+  for (let s of sentences) {
+    while (s.length > max) {
+      if (cur) { out.push(cur); cur = ""; }
+      let cut = s.lastIndexOf(" ", max);
+      if (cut < 1) cut = max;
+      out.push(s.slice(0, cut));
+      s = s.slice(cut).trim();
+    }
+    if ((cur + " " + s).trim().length > max) { out.push(cur); cur = s; }
+    else cur = (cur + " " + s).trim();
+  }
+  if (cur) out.push(cur);
+  return out.filter(Boolean);
+}
+
+$("gen").onclick = async () => {
+  const text = $("text").value.trim();
+  const voiceId = $("voice").value;
+  if (!getKey()) return say("genMsg", "Introdu cheia API.", "err");
+  if (!voiceId) return say("genMsg", "Alege o voce din colecție.", "err");
+  if (!text) return say("genMsg", "Scrie un text.", "err");
+  const chunks = splitText(text);
+  const parts = [];
+  $("gen").disabled = true;
+  $("player").hidden = true; $("dl").hidden = true;
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      say("genMsg", "Se generează bucata " + (i + 1) + " din " + chunks.length + "...");
+      const body = { text: chunks[i], model_id: "eleven_multilingual_v2" };
+      if (i > 0) body.previous_text = chunks[i - 1].slice(-300);
+      if (i < chunks.length - 1) body.next_text = chunks[i + 1].slice(0, 300);
+      const r = await fetch(API + "/text-to-speech/" + voiceId + "?output_format=mp3_44100_128", {
+        method: "POST",
+        headers: { ...hdr(), "Content-Type": "application/json", "Accept": "audio/mpeg" },
+        body: JSON.stringify(body)
+      });
+      if (!r.ok) throw await apiError(r);
+      parts.push(await r.blob());
+    }
+    const blob = new Blob(parts, { type: "audio/mpeg" });
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+    lastUrl = URL.createObjectURL(blob);
+    $("player").src = lastUrl; $("player").hidden = false;
+    $("dl").href = lastUrl; $("dl").download = "voce.mp3"; $("dl").hidden = false;
+    say("genMsg", "Gata.", "ok");
+  } catch (e) {
+    say("genMsg", "Eroare: " + e.message, "err");
+  } finally {
+    $("gen").disabled = false;
+  }
+};
+
+if (getKey()) loadVoices();
+</script>
+</body>
+</html>
