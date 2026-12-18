@@ -843,6 +843,11 @@ function startCollection(col, questionSubset) {
   state.collection = col;
   state.session = buildSession(questionSubset || col.questions);
   state.index = 0;
+  // Sesiune nouă = pagină curată: uităm orice răspuns bifat înainte pentru aceste întrebări.
+  state.sessionAnswers = {};
+  const cp0 = getCollectionProgress(col.id);
+  state.session.forEach(q => { delete cp0[q.id]; });
+  persistIfNeeded();
   showScreen("quiz");
   renderQuestion();
 }
@@ -850,7 +855,7 @@ function startCollection(col, questionSubset) {
 function renderQuestion() {
   const q = state.session[state.index];
   const cp = getCollectionProgress(state.collection.id);
-  const saved = cp[q.id];
+  const saved = (state.sessionAnswers && state.sessionAnswers[q.id]) ? cp[q.id] : null;
 
   state.selected = saved ? saved.selected.slice() : [];
   state.checked = !!saved;
@@ -1035,6 +1040,7 @@ document.getElementById("btn-check").addEventListener("click", () => {
   const cp = getCollectionProgress(state.collection.id);
   // Dacă nu a fost aleasă nicio variantă, întrebarea se marchează automat ca greșită.
   cp[q.id] = { selected: state.selected.slice(), correct: isAnswerCorrect(q, state.selected) };
+  state.sessionAnswers[q.id] = true;
   persistIfNeeded();
   state.checked = true;
   applyOptionStyles();
